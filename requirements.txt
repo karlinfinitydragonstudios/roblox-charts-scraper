@@ -1,0 +1,5 @@
+# Core dependencies for the Roblox charts scraper
+requests==2.32.3
+pymongo==4.10.1
+pydantic==2.9.2
+python-dotenv==1.0.1
