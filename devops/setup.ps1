@@ -19,13 +19,17 @@
     Time of day to run, in 24h "HH:mm" format, in SERVER LOCAL TIME.
     Default: "04:00".
 
+.PARAMETER DayOfWeek
+    Day of week to run on. Three-letter abbreviation accepted by schtasks:
+    MON, TUE, WED, THU, FRI, SAT, SUN. Default: "MON".
+
 .PARAMETER RunAsUser
     Account the scheduled task runs under. Default "SYSTEM" — runs unattended,
     no password needed, no profile-path surprises. Pass a user account if you
     have a specific reason; you'll be prompted for the password.
 
 .PARAMETER TaskName
-    Scheduled task name. Default "RobloxChartsDaily".
+    Scheduled task name. Default "RobloxCharts".
 
 .PARAMETER Force
     Recreate the venv from scratch (slow; use after Python upgrades).
@@ -44,8 +48,10 @@
 [CmdletBinding()]
 param(
     [string]$StartTime = "04:00",
+    [ValidateSet("MON","TUE","WED","THU","FRI","SAT","SUN")]
+    [string]$DayOfWeek = "MON",
     [string]$RunAsUser = "SYSTEM",
-    [string]$TaskName  = "RobloxChartsDaily",
+    [string]$TaskName  = "RobloxCharts",
     [switch]$Force
 )
 
@@ -78,7 +84,7 @@ $RunnerScript = Join-Path $PSScriptRoot "run-relentless.ps1"
 Write-Host "Project root  : $ProjectRoot"
 Write-Host "Runner script : $RunnerScript"
 Write-Host "Task name     : $TaskName"
-Write-Host "Start time    : $StartTime (server local time)"
+Write-Host "Schedule      : every 2 weeks on $DayOfWeek at $StartTime (server local time)"
 Write-Host "Run as        : $RunAsUser"
 
 # 1. Python
@@ -155,21 +161,29 @@ Write-OK $LogDir
 # 7. Scheduled task
 Write-Step "Registering scheduled task '$TaskName'"
 
-# Use cmd.exe wrapping so schtasks can quote the file path safely.
 $taskAction = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$RunnerScript`""
 
-# Delete existing if present (idempotent).
+# Migrate: clean up the old daily-named task if it's still around.
+$null = schtasks /query /tn "RobloxChartsDaily" 2>&1
+if ($LASTEXITCODE -eq 0 -and $TaskName -ne "RobloxChartsDaily") {
+    schtasks /delete /tn "RobloxChartsDaily" /f | Out-Null
+    Write-Host "    Removed legacy task 'RobloxChartsDaily'"
+}
+
+# Delete existing instance of the target task (idempotent).
 $null = schtasks /query /tn $TaskName 2>&1
 if ($LASTEXITCODE -eq 0) {
     schtasks /delete /tn $TaskName /f | Out-Null
-    Write-Host "    Removed existing task"
+    Write-Host "    Removed existing task '$TaskName'"
 }
 
 if ($RunAsUser -eq "SYSTEM") {
     schtasks /create `
         /tn $TaskName `
         /tr $taskAction `
-        /sc DAILY `
+        /sc WEEKLY `
+        /mo 2 `
+        /d $DayOfWeek `
         /st $StartTime `
         /ru "SYSTEM" `
         /rl HIGHEST `
@@ -183,7 +197,9 @@ if ($RunAsUser -eq "SYSTEM") {
     schtasks /create `
         /tn $TaskName `
         /tr $taskAction `
-        /sc DAILY `
+        /sc WEEKLY `
+        /mo 2 `
+        /d $DayOfWeek `
         /st $StartTime `
         /ru $RunAsUser `
         /rp $plain `
@@ -191,15 +207,16 @@ if ($RunAsUser -eq "SYSTEM") {
         /f | Out-Null
 }
 if ($LASTEXITCODE -ne 0) { throw "schtasks /create failed (exit $LASTEXITCODE)" }
-Write-OK "Task '$TaskName' registered: daily at $StartTime as $RunAsUser"
+Write-OK "Task '$TaskName' registered: every 2 weeks on $DayOfWeek at $StartTime as $RunAsUser"
 
 # 8. Summary
 Write-Step "Summary"
 $tz = [System.TimeZoneInfo]::Local
-Write-Host "    Server timezone : $($tz.DisplayName)"
+Write-Host "    Server timezone  : $($tz.DisplayName)"
 $todayLocal = [DateTime]::Today.Add([TimeSpan]::Parse($StartTime))
 $utc = $todayLocal.ToUniversalTime().ToString("HH:mm")
-Write-Host "    Daily fire time : $StartTime local  =  $utc UTC"
+Write-Host "    Cadence          : every 2 weeks on $DayOfWeek"
+Write-Host "    Fire time        : $StartTime local  =  $utc UTC"
 Write-Host ""
 Write-Host "Next steps:" -ForegroundColor Yellow
 Write-Host "  1. Verify .env has all required values:"

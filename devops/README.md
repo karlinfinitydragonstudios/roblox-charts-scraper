@@ -64,19 +64,22 @@ Idempotent — safe to re-run any time.
 4. Copies `.env.example` to `.env` if missing (will not overwrite)
 5. Validates required env vars are present (does not print values)
 6. Creates `logs\` directory
-7. Registers (or replaces) scheduled task `RobloxChartsDaily` via `schtasks`
-   - Daily at 04:00 server local time (override with `-StartTime "HH:mm"`)
+7. Registers (or replaces) scheduled task `RobloxCharts` via `schtasks`
+   - **Every 2 weeks on Monday at 04:00 server local time** (override below)
    - Runs as `SYSTEM` (no password needed, no profile path surprises)
    - Highest privileges
    - Action: invokes `run-relentless.ps1` via PowerShell
+   - Migration: removes the legacy `RobloxChartsDaily` task if it exists from
+     a prior install
 
 Customizing:
 
 ```powershell
-.\setup.ps1 -StartTime "12:00"        # Run at noon server local time
-.\setup.ps1 -RunAsUser "Administrator" # Prompts for password
-.\setup.ps1 -Force                     # Rebuild venv from scratch
-.\setup.ps1 -TaskName "RobloxNightly"  # Different task name
+.\setup.ps1 -StartTime "12:00"            # Run at noon server local time
+.\setup.ps1 -DayOfWeek "FRI"              # Run on Fridays instead of Mondays
+.\setup.ps1 -RunAsUser "Administrator"    # Prompts for password
+.\setup.ps1 -Force                        # Rebuild venv from scratch
+.\setup.ps1 -TaskName "RobloxBiweekly"    # Different task name
 ```
 
 ## Required `.env` keys
@@ -126,9 +129,9 @@ cd devops
 ## Inspecting the scheduled task
 
 ```powershell
-schtasks /query /tn RobloxChartsDaily /v /fo LIST
-schtasks /run /tn RobloxChartsDaily      # fire it now
-schtasks /delete /tn RobloxChartsDaily /f # remove it
+schtasks /query /tn RobloxCharts /v /fo LIST
+schtasks /run /tn RobloxCharts      # fire it now
+schtasks /delete /tn RobloxCharts /f # remove it
 ```
 
 ## Optional: SSH for remote admin
