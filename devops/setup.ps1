@@ -164,15 +164,19 @@ Write-Step "Registering scheduled task '$TaskName'"
 $taskAction = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$RunnerScript`""
 
 # Migrate: clean up the old daily-named task if it's still around.
-$null = schtasks /query /tn "RobloxChartsDaily" 2>&1
-if ($LASTEXITCODE -eq 0 -and $TaskName -ne "RobloxChartsDaily") {
-    schtasks /delete /tn "RobloxChartsDaily" /f | Out-Null
-    Write-Host "    Removed legacy task 'RobloxChartsDaily'"
+# Use Get-ScheduledTask (cmdlet) instead of `schtasks /query` because
+# native-command stderr trips $ErrorActionPreference='Stop' in PS 5.1.
+if ($TaskName -ne "RobloxChartsDaily") {
+    $legacy = Get-ScheduledTask -TaskName "RobloxChartsDaily" -ErrorAction SilentlyContinue
+    if ($legacy) {
+        schtasks /delete /tn "RobloxChartsDaily" /f | Out-Null
+        Write-Host "    Removed legacy task 'RobloxChartsDaily'"
+    }
 }
 
 # Delete existing instance of the target task (idempotent).
-$null = schtasks /query /tn $TaskName 2>&1
-if ($LASTEXITCODE -eq 0) {
+$existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+if ($existing) {
     schtasks /delete /tn $TaskName /f | Out-Null
     Write-Host "    Removed existing task '$TaskName'"
 }
