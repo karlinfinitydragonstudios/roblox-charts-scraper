@@ -1,7 +1,7 @@
 # DevOps — Windows Server Deployment
 
-End-to-end setup for running the Roblox charts scraper on a self-hosted
-Windows server with Microsoft Graph email notifications.
+Self-contained, single-script deployment for the Roblox charts scraper.
+Everything runs on the server itself — no SSH orchestration required.
 
 ## Why self-hosted
 
@@ -10,72 +10,133 @@ target sites can — and do — blacklist wholesale. A scraper running from a
 residential or owned-IP server is far less likely to get rate-limited or
 blocked at the network layer.
 
-## Step 1 — Set up OpenSSH on the server
+## What ships
 
-This is the only step that requires hands-on-keyboard at the server console.
-Everything after is driven from your dev machine over SSH.
+| File | Purpose |
+| --- | --- |
+| [`setup.ps1`](setup.ps1) | One-shot, idempotent setup. Run once on the server, re-run after `git pull`. |
+| [`run-relentless.ps1`](run-relentless.ps1) | Wrapper Task Scheduler invokes daily. Logs to `logs\`. |
+| [`01-setup-openssh.ps1`](01-setup-openssh.ps1) | Optional. Enable SSH for remote admin. |
 
-### 1a. Generate an SSH keypair on your dev machine (if you don't already have one)
+The Python side that powers it:
 
-```powershell
-ssh-keygen -t ed25519 -C "your-email@example.com"
-```
+| File | Purpose |
+| --- | --- |
+| [`charts/notifier.py`](../charts/notifier.py) | Microsoft Graph email sender. Best-effort — failures here never crash the scrape. |
+| [`charts/scripts/run_daily_notified.py`](../charts/scripts/run_daily_notified.py) | Production entry point. Wraps `run_relentless` with start / end / error emails. |
 
-Accept the default path. Then copy your public key to the clipboard:
+## Prerequisites on the server
 
-```powershell
-Get-Content $env:USERPROFILE\.ssh\id_ed25519.pub | Set-Clipboard
-```
+- **Python 3.13+** installed and on PATH
+- **Git for Windows** installed
+- **MongoDB Atlas connection string** (or any reachable Mongo) — local Mongo isn't an option from a hosted server
+- **Microsoft Graph App Registration** with `Mail.Send` **application** permission (admin-consented), plus a real licensed mailbox to send from
 
-### 1b. Run the OpenSSH setup script on the server
-
-Copy [`01-setup-openssh.ps1`](01-setup-openssh.ps1) to the server (USB stick,
-RDP shared clipboard, OneDrive — whatever's easiest) and run it from an
-**elevated PowerShell** (right-click → Run as Administrator):
-
-```powershell
-# Option A — install your public key in one shot
-.\01-setup-openssh.ps1 -User "Administrator" -PublicKey "ssh-ed25519 AAAA... your-email@example.com"
-
-# Option B — configure the daemon now, install the key manually later
-.\01-setup-openssh.ps1
-```
-
-The script will:
-- Install the OpenSSH Server Windows capability
-- Start sshd and set it to auto-start on boot
-- Open Windows Firewall TCP port 22
-- Set the default SSH shell to PowerShell
-- Install your public key in the right location (different for admin vs
-  non-admin users — this trips up most guides)
-- Print the server's hostname and LAN IPs
-
-### 1c. Test the connection from your dev machine
+## One-time setup
 
 ```powershell
-ssh <user>@<server-ip>
+# 1. Clone the repo
+mkdir C:\Scrapers
+cd C:\Scrapers
+git clone https://github.com/karlinfinitydragonstudios/roblox-charts-scraper.git
+
+# 2. Run setup (elevated PowerShell)
+cd C:\Scrapers\roblox-charts-scraper\devops
+.\setup.ps1
+
+# 3. Fill in .env
+notepad C:\Scrapers\roblox-charts-scraper\.env
+
+# 4. Test manually (does NOT wait for the scheduled time)
+& C:\Scrapers\roblox-charts-scraper\devops\run-relentless.ps1
 ```
 
-You should land in a PowerShell prompt without being asked for a password.
+You should receive a "Started" email immediately. Check
+`C:\Scrapers\roblox-charts-scraper\logs\` for the run output.
 
-### 1d. If the server is across the public internet
+## What `setup.ps1` does
 
-Either:
-- Forward TCP 22 on your router to the server's LAN IP (and ideally restrict
-  the source IP to your dev machine's WAN IP)
-- Or use a zero-config VPN like Tailscale — no port forwarding, more secure
+Idempotent — safe to re-run any time.
 
-## Steps 2–4 — Coming next
+1. Verifies Python is on PATH
+2. Creates `.venv` (or recreates with `-Force`)
+3. Installs `requirements.txt` into the venv
+4. Copies `.env.example` to `.env` if missing (will not overwrite)
+5. Validates required env vars are present (does not print values)
+6. Creates `logs\` directory
+7. Registers (or replaces) scheduled task `RobloxChartsDaily` via `schtasks`
+   - Daily at 04:00 server local time (override with `-StartTime "HH:mm"`)
+   - Runs as `SYSTEM` (no password needed, no profile path surprises)
+   - Highest privileges
+   - Action: invokes `run-relentless.ps1` via PowerShell
 
-Once SSH works, the remaining setup is automated from your dev machine:
+Customizing:
 
-- `02-bootstrap-server.ps1` — installs Python+Git, clones the repo, creates
-  the venv, installs dependencies
-- `03-install-scheduled-task.ps1` — registers the daily `schtasks` entry
-- `run-relentless.ps1` — the wrapper Task Scheduler invokes (logs +
-  notification hooks)
-- `charts/notifier.py` + `charts/scripts/run_daily_notified.py` — Graph API
-  email sender + the entry point that wires it up
+```powershell
+.\setup.ps1 -StartTime "12:00"        # Run at noon server local time
+.\setup.ps1 -RunAsUser "Administrator" # Prompts for password
+.\setup.ps1 -Force                     # Rebuild venv from scratch
+.\setup.ps1 -TaskName "RobloxNightly"  # Different task name
+```
 
-These will be added in the next pass after you confirm SSH access works and
-hand over the Microsoft Graph credentials.
+## Required `.env` keys
+
+```ini
+MONGODB_URI=mongodb+srv://user:pass@cluster.mongodb.net/
+
+GRAPH_TENANT_ID=...
+GRAPH_CLIENT_ID=...
+GRAPH_CLIENT_SECRET=...
+GRAPH_SENDER_MAILBOX=noreply@yourdomain.com
+GRAPH_RECIPIENTS=ops@yourdomain.com,you@yourdomain.com
+```
+
+`setup.ps1` will warn (but not fail) if any of these are missing or empty.
+
+## Notifications
+
+You'll get three kinds of emails:
+
+- **Started** — fires at the beginning of every run
+- **Completed** — fires when the relentless loop reaches `is_done()` (or
+  exhausts `max-iterations`). Includes stats: charts scraped, charts failed,
+  unique games found, games enriched, total duration.
+- **FAILED** — fires only on a *catastrophic* uncaught exception in the
+  pipeline wrapper. Per-job failures (which `--relentless` retries silently)
+  do **not** trigger emails.
+
+If Graph credentials are missing or mail send fails, the notifier logs to
+stdout/log file but does **not** crash the scraper.
+
+## Logs
+
+Each run writes to `logs\relentless_YYYYMMDD_HHMMSS.log` via
+`Start-Transcript`. They accumulate forever — set up a rotation or
+periodic cleanup if disk is a concern.
+
+## Updating after a code change
+
+```powershell
+cd C:\Scrapers\roblox-charts-scraper
+git pull
+cd devops
+.\setup.ps1   # refreshes deps + scheduled task
+```
+
+## Inspecting the scheduled task
+
+```powershell
+schtasks /query /tn RobloxChartsDaily /v /fo LIST
+schtasks /run /tn RobloxChartsDaily      # fire it now
+schtasks /delete /tn RobloxChartsDaily /f # remove it
+```
+
+## Optional: SSH for remote admin
+
+If you want to manage the server from your dev machine without RDP:
+
+```powershell
+.\01-setup-openssh.ps1 -User Administrator -PublicKey "<your-dev-pubkey>"
+```
+
+Not required for deployment — `setup.ps1` is self-contained.
